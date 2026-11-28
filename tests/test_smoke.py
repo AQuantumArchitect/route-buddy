@@ -22,6 +22,14 @@ def test_index_served():
     assert "Route Buddy" in TestClient(app).get("/").text
 
 
+def test_index_accessibility_and_examples():
+    html = TestClient(app).get("/").text
+    assert 'role="log"' in html
+    assert 'for="input"' in html and "Ask for a walking route" in html
+    for ex in ("A fun walk in Austin", "Plan me a walk in Portland", "Quiet evening, coffee then a view"):
+        assert ex in html
+
+
 @pytest.mark.asyncio
 @respx.mock
 async def test_find_places_mocked():

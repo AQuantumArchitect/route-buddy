@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Route Buddy</title>
 <style>
-  :root { --ink:#1b1f23; --mute:#6b7280; --line:#e5e7eb; --accent:#0f766e; --bg:#fafaf9; }
+  :root { --ink:#1b1f23; --mute:#5b6270; --line:#e5e7eb; --accent:#0f766e; --bg:#fafaf9; }
   * { box-sizing: border-box; }
   body { margin:0; font:15px/1.5 system-ui,sans-serif; color:var(--ink); background:var(--bg); display:flex; flex-direction:column; min-height:100vh; }
   header { padding:14px 20px; border-bottom:1px solid var(--line); background:#fff; }
@@ -23,6 +23,13 @@
   form { display:flex; gap:8px; }
   input { flex:1; padding:9px 10px; border:1px solid var(--line); border-radius:8px; font:inherit; }
   button { padding:9px 14px; border:0; border-radius:8px; background:var(--accent); color:#fff; font:inherit; cursor:pointer; }
+  button:focus-visible, input:focus-visible { outline:3px solid #1d4ed8; outline-offset:2px; }
+  .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
+  .examples { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 10px; }
+  .examples[hidden] { display:none; }
+  .examples button { background:#fff; color:var(--accent); border:1px solid var(--accent); }
+  .thinking { color:var(--mute); font-style:italic; align-self:flex-start; padding:8px 10px; }
+  ol#route li { overflow-wrap:anywhere; }
   button:disabled { opacity:.5; cursor:default; }
   #tools { list-style:none; margin:0; padding:0; font:13px ui-monospace,monospace; display:flex; flex-direction:column; gap:4px; max-height:200px; overflow-y:auto; }
   #tools li { display:flex; gap:8px; align-items:center; }
@@ -39,12 +46,13 @@
 <main>
   <section>
     <h2>Chat</h2>
-    <div id="log"></div>
-    <form id="form"><input id="input" placeholder="Plan me a walk in portland…" autocomplete="off"><button id="send">Send</button></form>
+    <div id="log" role="log" aria-live="polite" aria-label="Conversation"></div>
+    <div class="examples" id="examples"><button type="button" class="ex">A fun walk in Austin</button><button type="button" class="ex">Plan me a walk in Portland</button><button type="button" class="ex">Quiet evening, coffee then a view</button></div>
+    <form id="form"><label class="sr" for="input">Ask for a walking route</label><input id="input" placeholder="Plan me a walk in portland…" autocomplete="off"><button id="send">Send</button></form>
   </section>
   <div class="col">
-    <section><h2>Route</h2><div id="routebox"><p class="empty">No route yet.</p></div></section>
-    <section><h2>Tool calls</h2><ul id="tools"><li class="empty">None yet.</li></ul></section>
+    <section><h2>Route</h2><div id="routebox" aria-live="polite"><p class="empty">No route yet.</p></div></section>
+    <section><h2>Tool calls</h2><ul id="tools" role="region" aria-label="Tool calls"><li class="empty">None yet.</li></ul></section>
   </div>
 </main>
 <footer>
@@ -95,35 +103,58 @@ function renderRoute() {
   box.appendChild(ol);
 }
 
+const TOOL_LABELS = {
+  find_places: ["Looking up places", "looking up places"],
+  check_freshness: ["Checking how fresh the listings are", "checking listing freshness"],
+  update_route: ["Updating your route", "updating your route"],
+};
+function toolText(name, args, done) {
+  const known = TOOL_LABELS[name];
+  const label = known ? known : [name.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()), name.replace(/_/g, " ")];
+  if (done) return "Done: " + label[1];
+  return label[0] + (args && args.city ? " in " + args.city : "") + "…";
+}
+
 const toolEls = {};
-function toolEvent(id, text, done) {
+function toolEvent(id, text, done, raw) {
   const list = $("tools");
   if (list.querySelector(".empty")) list.innerHTML = "";
   let li = toolEls[id];
   if (!li) { li = toolEls[id] = document.createElement("li"); li.innerHTML = '<span class="dot"></span><span></span>'; list.appendChild(li); }
+  if (raw) li.title = raw;
   li.lastChild.textContent = text; li.classList.toggle("done", !!done);
 }
 
+function clearThinking(ctx) { if (ctx.thinking) { ctx.thinking.remove(); ctx.thinking = null; } }
+
 function handle(ev, ctx) {
   switch (ev.type) {
-    case "TEXT_MESSAGE_START": ctx.el = addMsg("bot", ""); ctx.text = ""; break;
+    case "TEXT_MESSAGE_START": clearThinking(ctx); ctx.el = addMsg("bot", ""); ctx.text = ""; break;
     case "TEXT_MESSAGE_CONTENT":
+      clearThinking(ctx);
       if (!ctx.el) { ctx.el = addMsg("bot", ""); ctx.text = ""; }
       ctx.text += ev.delta; ctx.el.textContent = ctx.text; $("log").scrollTop = 1e9; break;
     case "TEXT_MESSAGE_END": if (ctx.text) ctx.assistant.push(ctx.text); ctx.el = null; break;
-    case "TOOL_CALL_START": ctx.tools[ev.toolCallId] = ev.toolCallName; toolEvent(ev.toolCallId, "TOOL_CALL_START  " + ev.toolCallName, false); break;
-    case "TOOL_CALL_END": toolEvent(ev.toolCallId, "TOOL_CALL_END    " + (ctx.tools[ev.toolCallId] || ""), true); break;
+    case "TOOL_CALL_START": ctx.tools[ev.toolCallId] = { name: ev.toolCallName, raw: "", args: null }; toolEvent(ev.toolCallId, toolText(ev.toolCallName, null, false), false, ev.toolCallName); break;
+    case "TOOL_CALL_ARGS": {
+      const t = ctx.tools[ev.toolCallId]; if (!t) break;
+      t.raw += ev.delta || "";
+      try { t.args = JSON.parse(t.raw); toolEvent(ev.toolCallId, toolText(t.name, t.args, false), false, t.name); } catch (_) {}
+      break;
+    }
+    case "TOOL_CALL_END": { const t = ctx.tools[ev.toolCallId] || { name: "tool" }; toolEvent(ev.toolCallId, toolText(t.name, t.args, true), true, t.name); break; }
     case "STATE_SNAPSHOT": state = ev.snapshot || {}; renderRoute(); break;
     case "STATE_DELTA": state = applyPatch(state, ev.delta); renderRoute(); break;
-    case "RUN_ERROR": addMsg("bot err", ev.message || "Run failed."); break;
+    case "RUN_ERROR": clearThinking(ctx); addMsg("bot err", ev.message || "Run failed."); break;
   }
 }
 
 async function run(text) {
   messages.push({ id: crypto.randomUUID(), role: "user", content: text });
   addMsg("user", text);
-  $("send").disabled = true;
-  const ctx = { tools: {}, assistant: [], el: null, text: "" };
+  $("send").disabled = true; $("input").disabled = true;
+  const ctx = { tools: {}, assistant: [], el: null, text: "", thinking: null };
+  ctx.thinking = addMsg("thinking", "Planning your walk…");
   try {
     const res = await fetch("/agent", {
       method: "POST",
@@ -151,14 +182,21 @@ async function run(text) {
     for (const t of ctx.assistant) messages.push({ id: crypto.randomUUID(), role: "assistant", content: t });
   } catch (e) {
     addMsg("bot err", "Network error: " + e.message);
-  } finally { $("send").disabled = false; }
+  } finally {
+    clearThinking(ctx);
+    $("send").disabled = false; $("input").disabled = false; $("input").focus();
+  }
 }
 
 $("form").addEventListener("submit", (e) => {
   e.preventDefault();
   const t = $("input").value.trim(); if (!t) return;
-  $("input").value = ""; run(t);
+  $("input").value = ""; $("examples").hidden = true; run(t);
 });
+
+for (const b of document.querySelectorAll(".ex")) {
+  b.addEventListener("click", () => { $("input").value = b.textContent; $("form").requestSubmit(); });
+}
 </script>
 </body>
 </html>
